@@ -64,13 +64,18 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
           {{- toYaml .Values.nodeSelectorAppcastimaging | nindent 12 }}
         podAffinity:
+  {{- if not .Values.NodeAffinity.EnforceNeo4jIsolation }}
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.labelSelectorServiceNeo4j | nindent 12 }}
+  {{- end }}
           preferredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.podAffinityGroupViewer | nindent 12 }}
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.labelSelectorGroupConsole | nindent 12 }}
+  {{- if .Values.NodeAffinity.EnforceNeo4jIsolation }}
+            {{- toYaml .Values.labelSelectorServiceNeo4j | nindent 12 }}
+  {{- end }}
 {{- end }}
 {{- if .Values.EnforceBalancedAffinity }}
       affinity:

@@ -757,12 +757,23 @@ podAffinityGroupConsole:
 #    node 4: analysis-node
 #    node x: optional additional kubernetes nodes for as many additional analysis nodes
 # All dedicated castimaging kubernetes nodes / nodepool should have:
-#                       -> taint: workload=castimaging:NoSchedule 
+#                       -> taint: workload=castimaging:NoSchedule
 #                       -> label: app: castimaging
 # Initially deploy with all replicas=0, then run Util-ScaleUpAllWithNodeAffinities.bat|sh
+# Optional (only applies when EnforceNodeAffinity: true):
+#    NodeAffinity.EnforceNeo4jIsolation: true -> viewer-neo4j runs alone on its own node
+#    (no other castimaging pod of this namespace can share it)
+#    = 5 nodes minimum required:
+#    node 1: postgres
+#    node 2: console services
+#    node 3: viewer services (except neo4j)
+#    node 4: viewer-neo4j
+#    node 5: analysis-node
 ##########################################################################################
 # Set to true to enforce dedicated kubernetes node scenario
 EnforceNodeAffinity: false
+NodeAffinity:
+  EnforceNeo4jIsolation: false         # true: neo4j pod will run on a dedicated cluster node (requires +1 node)
 ##########################################################################################
 
 

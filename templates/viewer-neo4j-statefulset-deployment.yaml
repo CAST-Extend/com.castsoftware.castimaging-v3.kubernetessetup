@@ -70,6 +70,11 @@ spec:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.nodeSelectorAppcastimaging | nindent 12 }}
+  {{- if .Values.NodeAffinity.EnforceNeo4jIsolation }}
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            {{- toYaml .Values.labelSelectorAppcastimaging | nindent 12 }}
+  {{- else }}
         podAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.podAffinityGroupViewer | nindent 12 }}
@@ -77,6 +82,7 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.labelSelectorServicePostgresAnalysisNode | nindent 12 }}
             {{- toYaml .Values.labelSelectorGroupConsole | nindent 12 }}
+  {{- end }}
 {{- end }}
 {{- if .Values.EnforceBalancedAffinity }}
       affinity:
