@@ -267,6 +267,8 @@ MCPSERVERGATEKEEPER:                          # MCP Gatekeeper settings (same na
   TELEMETRY_ENABLED: true
   TELEMETRY_PUSH_ENABLED: true
   TELEMETRY_PUSH_INTERVAL_MINUTES: 120
+  HTTP_TIMEOUT_TOTAL: 120                     # Max duration (s) of a Dashboard API call (image default: 30)
+  CACHE_TTL_SECONDS: 300                      # Cache duration (s) of applications/snapshots data (image default: 60)
 CONTROLPANEL:
   IMAGING_DOMAIN_SYNCHRO_ENABLED: false
 ANALYSISNODE:
@@ -634,11 +636,11 @@ McpServerResources:
     memory: 4G
 McpServerGatekeeperResources:
   requests:
-    cpu: 0.1
-    memory: 256M
-  limits:
-    cpu: 1
+    cpu: 0.5
     memory: 1G
+  limits:
+    cpu: 2
+    memory: 8G
 #
 # ExtendProxy resources
 #
