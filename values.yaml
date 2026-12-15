@@ -496,7 +496,7 @@ ViewerApiImage:
   pullPolicy: IfNotPresent
 McpServerImage:
   name: castimaging/imaging-mcp-server
-  tag: "3.1.1"
+  tag: "3.1.0"
   pullPolicy: IfNotPresent
 #
 # ExtendProxy Image
