@@ -515,7 +515,7 @@ ViewerApiImage:
   pullPolicy: IfNotPresent
 McpServerImage:
   name: castimaging/imaging-mcp-server
-  tag: "3.1.0"
+  tag: "3.1.1"
   pullPolicy: IfNotPresent
 McpServerGatekeeperImage:
   name: castimaging/gatekeeper-mcp-server
