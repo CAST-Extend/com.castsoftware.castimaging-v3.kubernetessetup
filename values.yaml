@@ -519,8 +519,8 @@ McpServerImage:
   pullPolicy: IfNotPresent
 McpServerGatekeeperImage:
   name: castimaging/gatekeeper-mcp-server
-  tag: "3.0.3"
-  pullPolicy: IfNotPresent
+  tag: "3.0.4"
+  pullPolicy: Always
 #
 # ExtendProxy Image
 #

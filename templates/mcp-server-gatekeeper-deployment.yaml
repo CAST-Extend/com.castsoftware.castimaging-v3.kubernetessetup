@@ -124,6 +124,10 @@ spec:
               value: "8098"
             - name: CONTROL_PANEL_SSL_ENABLED
               value: "false"
+            - name: HOST_AUTH_SERVICE
+              value: "console-authentication-service"
+            - name: PORT_AUTH_SERVICE
+              value: "8092"
             - name: SERVICE_NAME
               value: "GatekeeperMCPServer"
             - name: SERVICE_HOST
