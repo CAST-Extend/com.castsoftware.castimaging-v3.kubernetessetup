@@ -36,6 +36,9 @@ spec:
     metadata:
       annotations:
         sidecar.istio.io/inject: "false"
+{{- if .Values.DashboardsCustomConfig.enable }}
+        checksum/dashboards-config: {{ include (print $.Template.BasePath "/dashboards-configmap.yaml") . | sha256sum }}
+{{- end }}
       labels:
         console.network/aip-network: "true"
         app: castimaging
@@ -110,7 +113,7 @@ spec:
             echo "console-gateway-service is healthy!"  
 {{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsUser: 65534
             runAsGroup: 65534
             allowPrivilegeEscalation: false
@@ -170,7 +173,7 @@ spec:
               protocol: TCP
 {{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsUser: 65534
             runAsGroup: 65534
             allowPrivilegeEscalation: false
@@ -183,7 +186,15 @@ spec:
           volumeMounts:
             - mountPath: /opt/cast/imaging-dashboards/logs
               name: dashboards-logs
-{{- if .Values.RestrictedSecurityMode }}
+{{- if .Values.DashboardsCustomConfig.enable }}
+{{- range $key, $f := (include "imaging.dashboardsConfigFiles" . | fromYaml) }}
+            - name: dashboards-config
+              mountPath: {{ $f.mount }}
+              subPath: {{ $key }}
+              readOnly: true
+{{- end }}
+{{- end }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
             - name: tmp
               mountPath: /tmp
             - name: run
@@ -206,7 +217,12 @@ spec:
         - name: dashboards-logs
           persistentVolumeClaim:
             claimName: pvc-dashboards-logs
-{{- if .Values.RestrictedSecurityMode }}
+{{- if .Values.DashboardsCustomConfig.enable }}
+        - name: dashboards-config
+          configMap:
+            name: console-dashboards-config
+{{- end }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
         - name: tmp
           emptyDir: {}
         - name: run

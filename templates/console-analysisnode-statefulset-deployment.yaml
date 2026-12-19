@@ -80,6 +80,10 @@ spec:
       securityContext:
         fsGroup: 10001
         fsGroupChangePolicy: OnRootMismatch
+{{- with .Values.SharedVolumeSELinuxLevel }}
+        seLinuxOptions:
+          level: {{ . | quote }}
+{{- end }}
 {{- if .Values.RestrictedSecurityMode }}
         runAsNonRoot: true
         runAsUser: 10001
@@ -87,8 +91,9 @@ spec:
         seccompProfile:
           type: RuntimeDefault
 {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.AnalysisNodeTerminationGracePeriodSeconds | default 60 }}
       initContainers:
-{{- if .Values.RestrictedSecurityMode }}    
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
         - name: init-folders
           image: "{{.Values.ConsoleAnalysisNodeImage.name}}:{{.Values.ConsoleAnalysisNodeImage.tag}}"
           imagePullPolicy: "{{.Values.ConsoleAnalysisNodeImage.pullPolicy}}"
@@ -102,7 +107,7 @@ spec:
             - name: carl-dir
               mountPath: /carl-volume
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsNonRoot: true
             runAsUser: 10001
             runAsGroup: 10001
@@ -144,7 +149,7 @@ spec:
             echo "Done."
 {{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsNonRoot: true
             runAsUser: 10001
             runAsGroup: 10001
@@ -195,10 +200,10 @@ spec:
 {{- end }}
             echo "Running postgres upgrade..."
             PGPASSWORD="$OPERATOR_PASSWORD"
-            psql -h "$PG_HOST" -p "$PG_PORT" -U operator -d postgres -f /home/imaging/sql/analysisnode-upgrade-script.sql
+            psql -h "$PG_HOST" -p "$PG_PORT" -U {{ .Values.DB_USER }} -d {{ .Values.DB_DATABASE }} -f /home/imaging/sql/analysisnode-upgrade-script.sql
 {{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsNonRoot: true
             runAsUser: 10001
             runAsGroup: 10001
@@ -229,10 +234,6 @@ spec:
               value: {{ .Values.anadir.castdirmount }}
             - name: CONSOLE_REGISTRY_URL
               value: http://console-control-panel:8098
-            - name: HOST_AUTH_SERVICE
-              value: console-authentication-service
-            - name: PORT_AUTH_SERVICE
-              value: "8092"
             - name: NB_OF_THREADS_FOR_NODE 
               value: "{{ .Values.MaxParallelAnalysisPerNode }}"
             - name: ENABLE_BACKUP
@@ -241,6 +242,11 @@ spec:
               value: "4"
             - name: SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE
               value: "1"
+{{- with .Values.AnalysisNodeApplicationConfig }}
+            # Overrides application.yml / application-default.yml (regenerated at each start)
+            - name: SPRING_APPLICATION_JSON
+              value: {{ toJson . | quote }}
+{{- end }}
 {{- if .Values.EnablePostgresSSL }}
             - name: CASTCONNECTIONEXTRAPARAMETERS
               value: /etc/ssl/certs-postgres/sslconfig.ini
@@ -271,7 +277,7 @@ spec:
               protocol: TCP
 {{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsNonRoot: true
             runAsUser: 10001
             runAsGroup: 10001
@@ -283,7 +289,7 @@ spec:
           resources:
             {{- toYaml .Values.AnalysisNodeResources | nindent 12 }}
           volumeMounts:
-{{- if .Values.RestrictedSecurityMode }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
             - name: carl-dir
               mountPath: /home/carl
             - name: tmp
@@ -311,7 +317,7 @@ spec:
         - name: imagepull-sec 
 {{- end }}         
       volumes:
-{{- if .Values.RestrictedSecurityMode }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
         - name: carl-dir
           emptyDir: {}
         - name: tmp

@@ -138,7 +138,7 @@ spec:
               drop:
                 - ALL
     {{- if .Values.RestrictedSecurityMode }}
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             seccompProfile:
               type: RuntimeDefault
     {{- end }}
@@ -197,7 +197,7 @@ spec:
               protocol: TCP
   {{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsNonRoot: true
             runAsUser: 999
             runAsGroup: 999
@@ -232,7 +232,7 @@ spec:
               subPath: pg_hba.conf
               readOnly: true
   {{- end }}
-  {{- if .Values.RestrictedSecurityMode }}
+  {{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
             - name: tmp
               mountPath: /tmp
             - name: run
@@ -262,7 +262,7 @@ spec:
           configMap:
             name: console-v3-pghbaconf
   {{- end }}
-  {{- if .Values.RestrictedSecurityMode }}
+  {{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
         - name: tmp
           emptyDir: {}
         - name: run
@@ -320,10 +320,15 @@ spec:
             - name: POSTGRES_USER
               value: "{{ .Values.CustomPostgres.adminlogin }}" 
             - name: POSTGRES_DB
-              value: postgres
+              value: "{{ .Values.CustomPostgres.admindb | default "postgres" }}"
 
           command: ["/bin/bash", "-c", "/tmp/init-db-custom-pg.sh"]
           volumeMounts:
+  {{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
+            # bash writes the here-document of init-db-custom-pg.sh in a temp file
+            - name: tmp
+              mountPath: /tmp
+  {{- end }}
             - name: init-db-custom-pg
               mountPath: "/tmp/init-db-custom-pg.sh"               
               subPath: init-db-custom-pg.sh
@@ -332,7 +337,7 @@ spec:
               readOnly: true 
   {{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
@@ -353,4 +358,8 @@ spec:
         - name: db-creds
           secret:
             secretName: {{ .Values.existingSecret | default "imaging-pwd-sec" }}
+  {{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
+        - name: tmp
+          emptyDir: {}
+  {{- end }}
 {{- end }}

@@ -2,7 +2,7 @@
 # This is a YAML-formatted file.
 # Declare variables to be passed into your templates.
 
-version: 3.6.9
+version: 3.6.10
 
 ####################################################################################
 #
@@ -41,11 +41,13 @@ CreatePostgresLoadBalancer: false  # Independent of CreateLoadBalancer above - e
                                     # (console-postgres Service) as its own LoadBalancer, regardless of
                                     # which Application Networking option is used for the app itself.
                                     # Honors UseInternalLoadBalancer below.
-UseInternalLoadBalancer: false  # When a LoadBalancer Service is created (CreateLoadBalancer, and/or
-                                 # CreatePostgresLoadBalancer for postgres, and/or ExtendProxy), request an
-                                 # internal (private) LB instead of a public one, via the cloud-specific
-                                 # annotation matching K8SProvider (AKS/EKS/GKE). No effect on Ingress /
-                                 # Istio / Gateway API / Application Gateway modes.
+UseInternalLoadBalancer: false  # When a LoadBalancer Service is created (CreateLoadBalancer or
+                                 # UseApplicationGateway, and/or CreatePostgresLoadBalancer for postgres,
+                                 # including ExtendProxy), request an internal (private) LB instead of a
+                                 # public one, via the cloud-specific annotation matching K8SProvider
+                                 # (AKS/EKS/GKE). Recommended with UseApplicationGateway so the app is only
+                                 # reachable through the Application Gateway (which must reach the AKS
+                                 # subnet: same VNet or peered). No effect on Ingress / Istio / Gateway API.
                                  # An internal load balancer in Kubernetes exposes a Service to clients 
                                  # within the same private network (VPC/VNet) rather than to the public internet.
 #
@@ -57,7 +59,8 @@ CreateIngress: false  # Application Networking option: routes the app through an
 CertManager:
   enable: false  # Set to true to have cert-manager annotations added to the Ingress(es) so it automatically
                  # requests/renews the TLS certificate(s) - tls-secret-cast, and tls-secret-cast-extend
-                 # when ExtendProxy is enabled (cert-manager must already be installed on the
+                 # when ExtendProxy is enabled with a hostname different from FrontEndHost (with the same
+                 # hostname, tls-secret-cast is reused) (cert-manager must already be installed on the
                  # cluster, along with the referenced Issuer/ClusterIssuer).
   issuer: vault-issuer  # Name of the cert-manager Issuer/ClusterIssuer to use
   issuerKind: Issuer    # "Issuer" (namespaced, in the release namespace) or "ClusterIssuer"
@@ -73,6 +76,7 @@ ExistingIstioGatewayName: ""  # Only provide a value if you want to use an exist
 CustomIstioSelector:
 CustomIstioMainCredentialName:
 CustomIstioExtendCredentialName:
+IstioExtraHttpRoutes: []
 #
 # Gateway API
 UseGatewayAPI: false  # Application Networking option: routes the app through a Kubernetes Gateway API
@@ -108,20 +112,30 @@ DiskClassName: castimaging-ds  # Default: castimaging-ds
 FileClassName: castimaging-fs  # Default: castimaging-fs
 
 #
+# OPTIONAL - SELinux level for pods sharing pvc-shared-datadir (analysis-node, console-service, control-panel)
+# Only needed on SELinux-enforcing nodes where these pods would otherwise get different MCS labels and
+# be denied access to the shared volume. All pods must use the same level, e.g. "s0:c123,c456".
+# Leave empty (default) to let the container runtime / platform assign the level.
+SharedVolumeSELinuxLevel: ""
+
+#
 # OPTIONAL - Enable shared File Storage for analysis-node
 # Important note: Extra cluster configuration is required before you can enable this feature
 #                 Please refer to the documentation before modifying below parameters.
 AnalysisNodeFS:
   EFSsystemID: fs-xxxxxxxxxxx         # EKS specific, required
   EFSaccessPointID:                   # EKS specific, optional. If a value is provided, an explicit PV will be created
-  AKSresourceGroup:                   # AKS specific, optional
-  AKSstorageAccount:                  # AKS specific, optional
+  AKSresourceGroup:                   # AKS specific, optional (resource group of the existing storage account when AKSprotocol=nfs and AKSsharedDatadirPV.create=true)
+  AKSstorageAccount:                  # AKS specific, optional (required when AKSprotocol=nfs and AKSsharedDatadirPV.create=true)
   AKSprotocol: smb                    # AKS specific: smb (default) or nfs (required on FIPS-enabled nodes; needs a Premium FileStorage account)
   AKSnfsEncryptInTransit: true        # AKS specific, only used when AKSprotocol=nfs: TLS-encrypted NFS (works with "Secure transfer required" enabled on the storage account)
   AKSsharedDatadirPV:
     create: false                     # AKS specific, set to true in cases where auto-provisioning cannot be used: explicit PV will be created
-    secretName: cast-fs-secret        # AKS specific, required if AKSsharedDatadirPV.create is set to true
+                                      #   AKSprotocol=smb: in-tree azureFile PV using secretName
+                                      #   AKSprotocol=nfs: static file.csi.azure.com PV on an existing NFS share (no StorageClass, no service endpoint / private endpoint management)
+    secretName: cast-fs-secret        # AKS specific, required if AKSsharedDatadirPV.create is set to true and AKSprotocol=smb
     shareName: cast-fileshare         # AKS specific, required if AKSsharedDatadirPV.create is set to true
+    server:                           # AKS specific, optional, AKSprotocol=nfs only: Azure Files server FQDN (e.g. <account>.file.core.usgovcloudapi.net). Default: derived by the CSI driver from the cluster cloud
 
 #
 # Postgres: choose between CastStorageService (embedded postgres) OR CustomPostgres (connect to existing external server)
@@ -132,38 +146,60 @@ CastStorageService:
 CustomPostgres:
   enable: false     # Existing external server will be used
   host: mypostgreshostname
-  adminlogin: postgres     # Store password in PostgresDbPassword variable
+  adminlogin: postgres     # Admin user used by the init Job to create the DB_USER user, the
+                           #   DB_DATABASE / KEYCLOAK_DB databases and the KEYCLOAK_SCHEMA schema
+                           #   (needs CREATEROLE and CREATEDB). Store its password in PostgresDbPassword variable
+  admindb: postgres        # Existing database the init Job connects to with adminlogin. Default: postgres.
+                           #   Set it when "postgres" does not exist or is not accessible to adminlogin
+                           #   (e.g. managed services: "ibmclouddb" on IBM Cloud Databases).
   port: 2285
+#
+# Database user / database / schema names (embedded and external postgres, same variables as the docker-compose installation)
+#   DB_USER:         Postgres user used by all Imaging components to connect, Keycloak (console-sso-service) included.
+#                    Created by the init Job if it does not exist. Its password is OperatorDbPassword (operator-db-password key).
+#   DB_DATABASE:     Imaging database (control-panel, auth-service, analysis data)
+#   KEYCLOAK_DB:     Keycloak (console-sso-service) database. Can be the same as DB_DATABASE.
+#   KEYCLOAK_SCHEMA: Keycloak schema in KEYCLOAK_DB
+#   The databases and the schema are created when they do not exist (embedded postgres: at the first startup).
+#   Lowercase letters, digits and "_" only, starting with a letter or "_" (max 63 characters).
+#   WARNING: changing these values after the initial deployment is not supported (no data migration).
+#   Example with an external server where the "postgres" database cannot be used (e.g. IBM Cloud Databases),
+#   with Imaging and Keycloak in a single database, as with the docker-compose installation:
+#     DB_DATABASE: imaging
+#     KEYCLOAK_DB: imaging
+#     KEYCLOAK_SCHEMA: keycloak
+DB_USER: operator
+DB_DATABASE: postgres
+KEYCLOAK_DB: keycloak
+KEYCLOAK_SCHEMA: public
 
 #
 # Secrets - 2 options:
 # 1) You can provide the name of an existing Kubernetes Secret containing the required passwords:
 existingSecret: ""
-#    If provided, all password variables below will be ignored (PostgresDbPassword, OperatorDbPassword, OperatorDbPasswordCrypted2, KeycloakDbPassword, Neo4jPassword, KeycloakAdminPassword, SPRING_MAIL_PASSWORD)
+#    If provided, all password variables below will be ignored (PostgresDbPassword, OperatorDbPassword, OperatorDbPasswordCrypted2, Neo4jPassword, KeycloakAdminPassword, SPRING_MAIL_PASSWORD)
 #    WARNING: If you use an external secret, it MUST contain the exact following keys:
 #    - postgres-db-password
 #    - operator-db-password
 #    - operator-db-password-crypted2
-#    - keycloak-db-password
 #    - keycloak-admin-password
 #    - neo4j-password
 #    - smtp-password (OPTIONAL)
 # 2) If existingSecret is left empty, the Helm chart will create a default secret named "imaging-pwd-sec" using the encoded variable values
-#    (PostgresDbPassword, OperatorDbPassword, KeycloakDbPassword, Neo4jPassword, KeycloakAdminPassword, SPRING_MAIL_PASSWORD) provided below
+#    (PostgresDbPassword, OperatorDbPassword, Neo4jPassword, KeycloakAdminPassword, SPRING_MAIL_PASSWORD) provided below
 #
 # SQL Database passwords: 
 #   Updating any password after deployment requires:
 #      1) Ensuring Imaging is up and running
-#      2) manually updating the password in postgres first (eg. ALTER USER operator WITH PASSWORD 'newpassword' )
-#      3) for the "operator" user only: updating the password in Console "Global configuration" / "CSS and Measurement settings" section
+#      2) manually updating the password in postgres first (eg. ALTER USER operator WITH PASSWORD 'newpassword' , "operator" being the DB_USER value)
+#      3) for the DB_USER user only: updating the password in Console "Global configuration" / "CSS and Measurement settings" section
 #      4) updating the password here in values.yaml with encoding
 #      5) running helm upgrade
 #   Encoding command for Linux: echo -n "mypassword" | base64
 #     for Windows (PowerShell): [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("mypassword"))
 PostgresDbPassword: cG9zdGdyZXM=    # This is the encoded password for the "postgres" user in the embedded postgres database (if CastStorageService.enable=true) 
                                     #                   or for the "CustomPostgres.adminlogin" user in the external postgres (if CustomPostgres.enable=true)
-OperatorDbPassword: Q2FzdEFJUA==
-KeycloakDbPassword: a2V5Y2xvYWs=
+OperatorDbPassword: Q2FzdEFJUA==   # Password of the DB_USER user
 # CAST Operator password also has to be encrypted using cast-imaging-encryption-tool.jar GUI tool
 #   available in Linux installer https://extend.castsoftware.com/timeline#/extension?id=com.castsoftware.imaging.all.docker&version=3.6.5-funcrel
 OperatorDbPasswordCrypted2: CRYPTED2:90B1A6EC1618661401B724DB5AC34595
@@ -214,13 +250,14 @@ Viewer:
   enable: true
 
 #
-# OPTIONAL - MCP Server
-#   enable: set to true to deploy the mcp-server (ignored if Viewer.enable is false)
-#   >= 3.1: one pod running the MCP Aggregator Gateway (port 8285, registered in the Control Panel as MCPSERVER)
-#   and the Structural, Semantic search and Text2Cypher MCP servers behind it.
-#   Settings (which MCP servers run, tool surface profiles, log level...) are set in the MCPSERVER section below.
+# OPTIONAL - Imaging MCP Server
 #
 McpServer:
+  enable: false
+#
+# OPTIONAL - Gatekeeper MCP Server
+#
+McpServerGatekeeper:
   enable: false
 
 ################################################
@@ -252,6 +289,13 @@ MCPSERVER:                                    # MCP Server >= 3.1 settings (same
   TELEMETRY_PUSH_ENABLED: true
   TELEMETRY_PUSH_INTERVAL_MINUTES: 120
   LOG_LEVEL: INFO                             # INFO or DEBUG only (any other value stops the container)
+MCPSERVERGATEKEEPER:                          # MCP Gatekeeper settings (same names as in the docker config/app.config file)
+  DEBUG_MODE: false                           # Detailed logs (tool calls, API calls and responses)
+  TELEMETRY_ENABLED: true
+  TELEMETRY_PUSH_ENABLED: true
+  TELEMETRY_PUSH_INTERVAL_MINUTES: 120
+  HTTP_TIMEOUT_TOTAL: 120                     # Max duration (s) of a Dashboard API call (image default: 30)
+  CACHE_TTL_SECONDS: 300                      # Cache duration (s) of applications/snapshots data (image default: 60)
 CONTROLPANEL:
   IMAGING_DOMAIN_SYNCHRO_ENABLED: false
 ANALYSISNODE:
@@ -277,10 +321,32 @@ MaxParallelAnalysisPerNode: 2
 # Enable/Disable application pre-upgrade backup
 ConsoleEnableBackup: true
 
+#
+# Overrides of the analysis-node configuration (/home/carl/data_aip_node_v3/application.yml).
+# Properties set here use the same tree as application.yml,
+# are passed to the node through SPRING_APPLICATION_JSON, and take precedence over both files
+# and over the configuration served by console-control-panel.
+# Properties already set by the chart are rejected (helm fails): jobs.threadPoolSize (use
+# MaxParallelAnalysisPerNode), backup.aipcore.upgrade.enabled (use ConsoleEnableBackup),
+# spring.datasource.hikari.maximum-pool-size / minimum-idle, database.server.maximumPoolSize / minimumIdle.
+# A property must not also be set as an environment variable in ANALYSISNODE (e.g. MEASURE_TASK_TIMEOUT
+# and measure.task.timeout): helm fails, as the value set here would silently win over the variable.
+AnalysisNodeApplicationConfig: {}
+#  logging:
+#    level:
+#      com:
+#        castsoftware: DEBUG
+
 # RestrictedSecurityMode:
 # If restricted security is enforced in your environment, set RestrictedSecurityMode to true
 # IMPORTANT: this setting cannot be changed after Imaging is deployed
 RestrictedSecurityMode: false
+# RestrictedSecurityModeReadOnly (only used when RestrictedSecurityMode is true, defaults to true if not set):
+#   true:  containers run with a read-only root filesystem; writable folders are emptyDir volumes,
+#          populated at startup by init containers copying files from the images
+#   false: containers run with a writable root filesystem; these emptyDir volumes and init containers are not created
+#          (use it when the namespace ephemeral-storage quota is too low for the copied files)
+RestrictedSecurityModeReadOnly: true
 
 #
 # SMTP settings (optional):
@@ -296,6 +362,14 @@ SMTP:
   SPRING_MAIL_PROTOCOL: smtp
   SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH: true
   SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE: true
+
+#
+# OPTIONAL - Custom Dashboards configuration files (tiles: hd/app.json, hd/cmp.json, hd/app-ISO.json,
+# hd/cmp-ISO.json, ed/ed.json, sd/ed.json, ...)
+# Edit the file(s) in files/dashboards-config/, then set enable: true.
+# See files/dashboards-config/README.md
+DashboardsCustomConfig:
+  enable: false
 
 #
 # OPTIONAL - Access Private Repo with Secret
@@ -334,17 +408,18 @@ size_extendproxy_data: 10Gi                 # Default: 10Gi
 size_neo4jdata: 100Gi                       # Default: 100Gi
 size_mcpserver_logs: 2Gi                    # Default: 2Gi
 size_mcpserver_data: 1Gi                    # Default: 1Gi
+size_mcpservergatekeeper_logs: 2Gi          # Default: 2Gi
 size_consoleservice_logs: 2Gi               # Default: 2Gi
 size_controlpanel_logs: 2Gi                 # Default: 2Gi
 size_gatewayservice_logs: 2Gi               # Default: 2Gi
 size_authenticationservice_logs: 2Gi        # Default: 2Gi
 size_ssoservice_logs: 2Gi                   # Default: 2Gi
 size_dashboards_logs: 2Gi                   # Default: 2Gi
-
 #
 # Viewer ReplicaCount
 #
 ViewerNeo4jReplicaCount: 1
+Neo4jTerminationGracePeriodSeconds: 300      # time given to Neo4j to checkpoint its stores when it stops (default: 300)
 ViewerServerReplicaCount: 1
 ViewerEtlReplicaCount: 1
 ViewerAiManagerReplicaCount: 1
@@ -362,7 +437,9 @@ ControlPaneReplicaCount: 1
 AuthenticationServiceReplicaCount: 1
 DashboardReplicaCount: 1
 ExtendProxyReplicaCount: 1
+McpServerGatekeeperReplicaCount: 1
 AnalysisNodeReplicaCount: 1
+AnalysisNodeTerminationGracePeriodSeconds: 60
 ##########################################################################################
 # Analysis-node autoscaling (IMAGKSL-5864)
 #
@@ -444,31 +521,31 @@ ConsolePostgresImage:
   pullPolicy: IfNotPresent
 ConsoleSSOServiceImage:
   name: castimaging/sso-service
-  tag: "3.6.9"
+  tag: "3.6.10"
   pullPolicy: IfNotPresent
 ConsoleServiceImage:
   name: castimaging/console
-  tag: "3.6.9"
+  tag: "3.6.10"
   pullPolicy: IfNotPresent
 ConsoleGatewayServiceImage:
   name: castimaging/gateway
-  tag: "3.6.9"
+  tag: "3.6.10"
   pullPolicy: IfNotPresent
 ConsoleAnalysisNodeImage:
   name: castimaging/analysis-node
-  tag: "3.6.9_core8.4.13"
+  tag: "3.6.10_core8.4.14"
   pullPolicy: IfNotPresent
 ConsoleControlPaneImage:
   name: castimaging/admin-center
-  tag: "3.6.9"
+  tag: "3.6.10"
   pullPolicy: IfNotPresent
 ConsoleAuthenticationServiceImage:
   name: castimaging/auth-service
-  tag: "3.6.9"
+  tag: "3.6.10"
   pullPolicy: IfNotPresent
 ConsoleIntegratedDashboardsImage:
   name: castimaging/dashboards-v3
-  tag: "3.6.9"
+  tag: "3.6.10"
   pullPolicy: IfNotPresent
   
 #
@@ -476,34 +553,38 @@ ConsoleIntegratedDashboardsImage:
 #
 ViewerNeo4jImage:
   name: castimaging/neo4j
-  tag: "3.6.9"
+  tag: "3.6.10"
   pullPolicy: IfNotPresent
 ViewerServiceImage:
   name: castimaging/viewer
-  tag: "3.6.9"
+  tag: "3.6.10"
   pullPolicy: IfNotPresent
 ViewerEtlImage:
   name: castimaging/etl-service
-  tag: "3.6.9"
+  tag: "3.6.10"
   pullPolicy: IfNotPresent
 ViewerAiManagerImage:
   name: castimaging/ai-service
-  tag: "3.6.9"
+  tag: "3.6.10"
   pullPolicy: IfNotPresent
 ViewerApiImage:
   name: castimaging/imaging-apis
-  tag: "3.6.9"
+  tag: "3.6.10"
   pullPolicy: IfNotPresent
 McpServerImage:
   name: castimaging/imaging-mcp-server
-  tag: "3.1.0"
+  tag: "3.1.1"
+  pullPolicy: IfNotPresent
+McpServerGatekeeperImage:
+  name: castimaging/gatekeeper-mcp-server
+  tag: "3.0.4"
   pullPolicy: IfNotPresent
 #
 # ExtendProxy Image
 #
 ExtendProxyImage:
   name: castimaging/extend-proxy
-  tag: "2.3.5"
+  tag: "2.4.2"
   pullPolicy: IfNotPresent
 
 #
@@ -525,11 +606,11 @@ SSOServiceResources:
     memory: 2G 
 ConsoleServiceResources:
   requests:
-    cpu: 0.1
-    memory: 500M
+    cpu: 0.5
+    memory: 2G
   limits:
     cpu: 1
-    memory: 2G
+    memory: 4G
 GatewayServiceResources:
   requests:
     cpu: 0.1
@@ -550,7 +631,7 @@ ControlPanelResources:
     memory: 800M
   limits:
     cpu: 1
-    memory: 2G
+    memory: 6G
 AuthenticationServiceResources:
   requests:
     cpu: 0.1
@@ -611,6 +692,13 @@ McpServerResources:
   limits:
     cpu: 2
     memory: 4G
+McpServerGatekeeperResources:
+  requests:
+    cpu: 0.5
+    memory: 1G
+  limits:
+    cpu: 2
+    memory: 8G  
 #
 # ExtendProxy resources
 #
@@ -727,12 +815,23 @@ podAffinityGroupConsole:
 #    node 4: analysis-node
 #    node x: optional additional kubernetes nodes for as many additional analysis nodes
 # All dedicated castimaging kubernetes nodes / nodepool should have:
-#                       -> taint: workload=castimaging:NoSchedule 
+#                       -> taint: workload=castimaging:NoSchedule
 #                       -> label: app: castimaging
 # Initially deploy with all replicas=0, then run Util-ScaleUpAllWithNodeAffinities.bat|sh
+# Optional (only applies when EnforceNodeAffinity: true):
+#    NodeAffinity.EnforceNeo4jIsolation: true -> viewer-neo4j runs alone on its own node
+#    (no other castimaging pod of this namespace can share it)
+#    = 5 nodes minimum required:
+#    node 1: postgres
+#    node 2: console services
+#    node 3: viewer services (except neo4j)
+#    node 4: viewer-neo4j
+#    node 5: analysis-node
 ##########################################################################################
 # Set to true to enforce dedicated kubernetes node scenario
 EnforceNodeAffinity: false
+NodeAffinity:
+  EnforceNeo4jIsolation: false         # true: neo4j pod will run on a dedicated cluster node (requires +1 node)
 ##########################################################################################
 
 

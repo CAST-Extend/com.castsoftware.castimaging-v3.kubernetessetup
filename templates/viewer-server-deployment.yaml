@@ -64,13 +64,18 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
           {{- toYaml .Values.nodeSelectorAppcastimaging | nindent 12 }}
         podAffinity:
+  {{- if not .Values.NodeAffinity.EnforceNeo4jIsolation }}
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.labelSelectorServiceNeo4j | nindent 12 }}
+  {{- end }}
           preferredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.podAffinityGroupViewer | nindent 12 }}
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.labelSelectorGroupConsole | nindent 12 }}
+  {{- if .Values.NodeAffinity.EnforceNeo4jIsolation }}
+            {{- toYaml .Values.labelSelectorServiceNeo4j | nindent 12 }}
+  {{- end }}
 {{- end }}
 {{- if .Values.EnforceBalancedAffinity }}
       affinity:
@@ -92,7 +97,7 @@ spec:
           type: RuntimeDefault
 {{- end }}
       initContainers:
-{{- if .Values.RestrictedSecurityMode }}    
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
         - name: init-folders
           image: "{{.Values.ViewerServiceImage.name}}:{{.Values.ViewerServiceImage.tag}}"
           imagePullPolicy: "{{.Values.ViewerServiceImage.pullPolicy}}"
@@ -118,7 +123,7 @@ spec:
             - name: web
               mountPath: /web-volume
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
@@ -147,7 +152,7 @@ spec:
             echo "viewer-neo4j is up!" 
 {{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
@@ -213,12 +218,14 @@ spec:
             echo "-------------------------------------------------"
 {{- end }}
             echo "Done."
-{{- if .Values.RestrictedSecurityMode }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
           volumeMounts:
             - name: migration-tmp
               mountPath: /tmp
+{{- end }}
+{{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsUser: 7474
             runAsGroup: 7474
             allowPrivilegeEscalation: false
@@ -288,7 +295,7 @@ spec:
             successThreshold: 1
 {{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
@@ -299,7 +306,7 @@ spec:
           resources:
             {{- toYaml .Values.ViewerServerServiceResources | nindent 12 }}
           volumeMounts:
-{{- if .Values.RestrictedSecurityMode }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
             - name: tmp
               mountPath: /tmp
             - name: var-tmp
@@ -338,7 +345,7 @@ spec:
         - name: servernginxconf
           configMap:
             name: servernginxconf
-{{- if .Values.RestrictedSecurityMode }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
         - name: server-data
           emptyDir: {}
         - name: web

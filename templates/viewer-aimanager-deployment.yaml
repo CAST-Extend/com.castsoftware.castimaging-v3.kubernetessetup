@@ -61,13 +61,18 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.nodeSelectorAppcastimaging | nindent 12 }}
         podAffinity:
+  {{- if not .Values.NodeAffinity.EnforceNeo4jIsolation }}
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.labelSelectorServiceNeo4j | nindent 12 }}
+  {{- end }}
           preferredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.podAffinityGroupViewer | nindent 12 }}
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.labelSelectorGroupConsole | nindent 12 }}
+  {{- if .Values.NodeAffinity.EnforceNeo4jIsolation }}
+            {{- toYaml .Values.labelSelectorServiceNeo4j | nindent 12 }}
+  {{- end }}
 {{- end }}
 {{- if .Values.EnforceBalancedAffinity }}
       affinity:
@@ -89,7 +94,7 @@ spec:
           type: RuntimeDefault
 {{- end }}
       initContainers:
-{{- if .Values.RestrictedSecurityMode }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
         - name: init-folders
           image: "{{.Values.ViewerAiManagerImage.name}}:{{.Values.ViewerAiManagerImage.tag}}"
           imagePullPolicy: "{{.Values.ViewerAiManagerImage.pullPolicy}}"
@@ -103,7 +108,7 @@ spec:
             - name: open-ai-dir
               mountPath: /open-ai-volume 
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
@@ -132,7 +137,7 @@ spec:
             echo "viewer-neo4j is up!"                           
 {{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
@@ -143,7 +148,7 @@ spec:
           resources:
             {{- toYaml .Values.InitContainerResources | nindent 12 }}
           volumeMounts:
-{{- if .Values.RestrictedSecurityMode }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
             - name: open-ai-dir
               mountPath: /opt/imaging/open_ai-manager
 {{- end }}
@@ -205,7 +210,7 @@ spec:
             successThreshold: 1
 {{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
@@ -216,14 +221,17 @@ spec:
           resources:
             {{- toYaml .Values.ViewerAiManagerResources | nindent 12 }}
           volumeMounts:
-{{- if .Values.RestrictedSecurityMode }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
             - name: open-ai-dir
               mountPath: /opt/imaging/open_ai-manager
             - name: tmp
               mountPath: /tmp
             - name: run
               mountPath: /var/run
-{{- end }}  
+            # Agents service (LangGraph in-memory runtime): state written in .langgraph_api under its working directory
+            - name: agents-state
+              mountPath: /opt/imaging/agents/.langgraph_api
+{{- end }}
             - name: logdir
               mountPath: /opt/imaging/open_ai-manager/logs
               readOnly: false         
@@ -238,12 +246,14 @@ spec:
         - name: logdir
           persistentVolumeClaim:
             claimName: pvc-imagingviewer-v3-aimanager-logs
-{{- if .Values.RestrictedSecurityMode }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
         - name: open-ai-dir
           emptyDir: {}
         - name: tmp
           emptyDir: {}
         - name: run
           emptyDir: {}
-{{- end }}           
+        - name: agents-state
+          emptyDir: {}
+{{- end }}
 {{- end }}

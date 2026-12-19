@@ -860,18 +860,29 @@ data:
     set -e
 
     export OPERATOR_PASSWORD=$(cat /opt/secrets/operator-db-password )
-    export KEYCLOAK_PASSWORD=$(cat /opt/secrets/keycloak-db-password)     
     export PGPASSWORD=$(cat /opt/secrets/postgres-db-password )
 
     psql --username $POSTGRES_USER -c "ALTER USER postgres WITH PASSWORD '$PGPASSWORD';"
 
     psql -v ON_ERROR_STOP=1 --username $POSTGRES_USER --dbname $POSTGRES_DB <<-EOSQL
-        CREATE USER operator WITH SUPERUSER PASSWORD '$OPERATOR_PASSWORD';
-        GRANT ALL PRIVILEGES ON DATABASE postgres TO operator;
+        -- DB_USER: single user for all components, Keycloak included
+        CREATE USER {{ .Values.DB_USER }} WITH SUPERUSER PASSWORD '$OPERATOR_PASSWORD';
+{{- if ne .Values.DB_DATABASE "postgres" }}
+        CREATE DATABASE {{ .Values.DB_DATABASE }};
+{{- end }}
+        GRANT ALL PRIVILEGES ON DATABASE {{ .Values.DB_DATABASE }} TO {{ .Values.DB_USER }};
 
-        CREATE USER keycloak WITH PASSWORD '$KEYCLOAK_PASSWORD';
-        CREATE DATABASE keycloak;
-        GRANT ALL PRIVILEGES ON DATABASE keycloak TO keycloak;
+{{- if not (or (eq .Values.KEYCLOAK_DB "postgres") (eq .Values.KEYCLOAK_DB .Values.DB_DATABASE)) }}
+        CREATE DATABASE {{ .Values.KEYCLOAK_DB }};
+{{- end }}
+        GRANT ALL PRIVILEGES ON DATABASE {{ .Values.KEYCLOAK_DB }} TO {{ .Values.DB_USER }};
+{{- if ne .Values.KEYCLOAK_SCHEMA "public" }}
+
+        -- Keycloak schema (KEYCLOAK_SCHEMA), used by console-sso-service with the DB_USER user
+        \c {{ .Values.KEYCLOAK_DB }}
+        CREATE SCHEMA IF NOT EXISTS {{ .Values.KEYCLOAK_SCHEMA }};
+        GRANT ALL ON SCHEMA {{ .Values.KEYCLOAK_SCHEMA }} TO {{ .Values.DB_USER }};
+{{- end }}
     EOSQL
 
 kind: ConfigMap
@@ -889,7 +900,6 @@ data:
     set -e
 
     export OPERATOR_PASSWORD=$(cat /opt/secrets/operator-db-password )
-    export KEYCLOAK_PASSWORD=$(cat /opt/secrets/keycloak-db-password)     
     export PGPASSWORD=$(cat /opt/secrets/postgres-db-password )
 
     echo "Waiting for PostgreSQL to be ready..."
@@ -897,35 +907,44 @@ data:
       echo "PostgreSQL is not ready yet, waiting..."
       sleep 1
     done
-    echo "PostgreSQL is ready, running initialization..."
+    echo "PostgreSQL is ready, running initialization (connected to database $POSTGRES_DB as $POSTGRES_USER)..."
     psql -v ON_ERROR_STOP=1 -h $PGHOST -p $PGPORT -U $POSTGRES_USER -d $POSTGRES_DB <<-EOSQL
-      -- Create users only if they don't exist
+      -- Create the DB_USER user only if it doesn't exist (single user for all components, Keycloak included)
       DO \$\$
       BEGIN
-        IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'operator') THEN
-          CREATE USER operator WITH PASSWORD '$OPERATOR_PASSWORD';
-        END IF;
-        
-        IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'keycloak') THEN
-          CREATE USER keycloak WITH PASSWORD '$KEYCLOAK_PASSWORD';
+        IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '{{ .Values.DB_USER }}') THEN
+          CREATE USER {{ .Values.DB_USER }} WITH PASSWORD '$OPERATOR_PASSWORD';
         END IF;
       END
       \$\$;
 
-      -- Create databases
-      SELECT 'CREATE DATABASE postgres'
-      WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '$POSTGRES_DB')\gexec
+      -- Disable synchronous commit for the DB_USER sessions (same setting as the internal PostgreSQL instance).
+      -- Performance setting only: a missing privilege (e.g. PostgreSQL 16+, non-superuser adminlogin without
+      -- ADMIN OPTION on a pre-existing DB_USER) is reported as a warning and does not fail the Job
+      DO \$\$
+      BEGIN
+        ALTER ROLE {{ .Values.DB_USER }} SET synchronous_commit = off;
+      EXCEPTION WHEN insufficient_privilege THEN
+        RAISE WARNING 'Cannot set synchronous_commit = off for role {{ .Values.DB_USER }} (%). Ask a DBA to run: ALTER ROLE {{ .Values.DB_USER }} SET synchronous_commit = off;', SQLERRM;
+      END
+      \$\$;
 
-      SELECT 'CREATE DATABASE keycloak'
-      WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'keycloak')\gexec
+      -- Create databases only if they don't exist ($POSTGRES_DB = CustomPostgres.admindb is only the database
+      -- used for this connection; DB_DATABASE and KEYCLOAK_DB may be the same database)
+      SELECT 'CREATE DATABASE {{ .Values.DB_DATABASE }}'
+      WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{{ .Values.DB_DATABASE }}')\gexec
+      SELECT 'CREATE DATABASE {{ .Values.KEYCLOAK_DB }}'
+      WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{{ .Values.KEYCLOAK_DB }}')\gexec
 
       -- Grant privileges
-      GRANT ALL PRIVILEGES ON DATABASE postgres TO operator;
-      GRANT ALL PRIVILEGES ON DATABASE keycloak TO operator;
-      GRANT ALL PRIVILEGES ON DATABASE keycloak TO keycloak;
-      \c keycloak
-      GRANT ALL ON SCHEMA public TO operator;
-      GRANT ALL ON SCHEMA public TO keycloak;
+      GRANT ALL PRIVILEGES ON DATABASE {{ .Values.DB_DATABASE }} TO {{ .Values.DB_USER }};
+      GRANT ALL PRIVILEGES ON DATABASE {{ .Values.KEYCLOAK_DB }} TO {{ .Values.DB_USER }};
+
+      -- Keycloak schema (KEYCLOAK_SCHEMA), used by console-sso-service with the DB_USER user
+      \c {{ .Values.KEYCLOAK_DB }}
+      SELECT 'CREATE SCHEMA {{ .Values.KEYCLOAK_SCHEMA }}'
+      WHERE NOT EXISTS (SELECT FROM pg_namespace WHERE nspname = '{{ .Values.KEYCLOAK_SCHEMA }}')\gexec
+      GRANT ALL ON SCHEMA {{ .Values.KEYCLOAK_SCHEMA }} TO {{ .Values.DB_USER }};
     EOSQL
     echo "Exiting database initialization script."
 

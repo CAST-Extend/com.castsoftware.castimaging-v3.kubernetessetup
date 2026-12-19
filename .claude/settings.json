@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(helm template *)",
+      "Bash(awk '/name: console-postgres$/,/^---/' /tmp/lb.yaml)",
+      "Bash(grep -A6 \"name: console-postgres$\")",
+      "Bash(grep -A10 \"name: console-postgres$\")",
+      "Bash(awk '/Source: imaging\\\\/templates\\\\/console-postgres-statefulset.yaml/{c++} c==1{print; if\\(/^---/ && NR>1\\) exit}' /tmp/c6.yaml)"
+    ]
+  }
+}

@@ -8,6 +8,96 @@ https://doc.castsoftware.com/imaging/install/update/kubernetes/
 
 ## Helm Chart Release Notes
 
+### 3.6.10 (vs 3.6.9)
+
+#### New Features
+- **Configurable database and schema names**: new `DB_DATABASE` (Imaging database, default `postgres`), `KEYCLOAK_DB` (Keycloak database, default `keycloak`) and `KEYCLOAK_SCHEMA` (Keycloak schema, default `public`) settings, with the same names as in the docker-compose installation. They apply to the embedded and to the external postgres: the databases and the schema are created when they do not exist (embedded postgres: at the first startup, external postgres: by `custom-postgres-init-job`), and they are passed to console-control-panel, console-authentication-service (`DB_DATABASE`), console-sso-service (`KC_DB_URL`, `KC_DB_SCHEMA`) and to the init containers. The defaults keep the previous behavior. Typical use: an external server where the `postgres` database belongs to the provider and cannot be used (e.g. IBM Cloud Databases), with Imaging and Keycloak in one database, as with the docker-compose installation:
+  ```yaml
+  DB_DATABASE: imaging
+  KEYCLOAK_DB: imaging
+  KEYCLOAK_SCHEMA: keycloak
+  ```
+  Names must be lowercase PostgreSQL identifiers (helm fails otherwise).
+  ⚠️ Changing these values after the initial deployment is not supported (no data migration). The in-cluster backup / restore scripts support any names.
+- **`CustomPostgres.admindb` setting** (default `postgres`): existing database `custom-postgres-init-job` connects to with `CustomPostgres.adminlogin`. Set it when the `postgres` database does not exist or is not accessible to the admin user (e.g. `ibmclouddb` on IBM Cloud Databases for PostgreSQL). Previously, the Job always connected to `postgres`, so it could never create it. The admin user needs the `CREATEROLE` and `CREATEDB` privileges.
+- **Configurable database user**: new `DB_USER` setting (default `operator`), as in the docker-compose installation. It is the Postgres user used by all the components: console-control-panel (`DB_USERNAME`), console-authentication-service (`DB_USER`), console-sso-service (`KC_DB_USERNAME`) and the init containers / Jobs, which create it when it does not exist. Its password is still `OperatorDbPassword` (`operator-db-password` / `operator-db-password-crypted2` Secret keys). The default keeps the previous behavior. Same naming rules as `DB_DATABASE`; changing it after the initial deployment is not supported. The in-cluster backup / restore scripts support any user.
+  With an external server, the user and its database can be created beforehand by a DBA (`CREATE USER <DB_USER> ...; CREATE DATABASE <DB_DATABASE> OWNER <DB_USER>;`): `custom-postgres-init-job` can then run with `CustomPostgres.adminlogin` set to the `DB_USER` value, and no privileged account is needed at deployment time. In that case, `PostgresDbPassword` must contain the `DB_USER` password (same value as `OperatorDbPassword`).
+- **`synchronous_commit = off` for the external database user**: `custom-postgres-init-job` now runs `ALTER ROLE <DB_USER> SET synchronous_commit = off;` (same setting as the embedded PostgreSQL instance, where it is set in `postgresql.conf`). It is also applied when the user already exists: the script change gives the Job a new name, so it runs again on the upgrade to 3.6.10. The setting only applies to new sessions: restart the CAST Imaging pods after the first upgrade to 3.6.10. If `CustomPostgres.adminlogin` is not allowed to alter `DB_USER`, the Job does not fail: it logs a warning, and a DBA must then run the statement manually. This can happen on PostgreSQL 16+ with a non-superuser admin account when `DB_USER` was created beforehand by another account; there is no issue when `adminlogin` is a superuser or `DB_USER` itself.
+- **`keycloak` database user no longer created**: console-sso-service connects with `DB_USER` (it already used `operator`), as in the docker-compose installation. The embedded postgres init script and `custom-postgres-init-job` therefore no longer create the `keycloak` user nor grant it privileges: the Keycloak database and schema are granted to `DB_USER`. The `keycloak-db-password` Secret key and the `KeycloakDbPassword` value have been removed (an `existingSecret` that still contains this key keeps working, the key is ignored). On an existing installation, the `keycloak` user is left as is: it is not used and can be dropped (`DROP ROLE keycloak;`, after `REASSIGN OWNED BY keycloak TO <DB_USER>; DROP OWNED BY keycloak;` in each database if it owns objects).
+- **`IstioExtraHttpRoutes` setting** (default `[]`, only used when `UseIstioGateway: true`): additional Istio HTTP routes, added at the top of `castimaging-virtualservice` (`spec.http`) so that they are evaluated before the chart's own routes. Use this instead of `kubectl patch`: patched rules are removed by `helm upgrade`. Paths are matched as received by the gateway: when `ContextUrl` is enabled, include the context path (e.g. `/imaging/api/events`).
+  Syntax example:
+  ```yaml
+  IstioExtraHttpRoutes:
+    - name: my-extra-route
+      match:
+        - uri:
+            exact: /api/events
+          method:
+            exact: GET
+      directResponse:
+        status: 200
+        body:
+          string: "[]"
+      headers:
+        response:
+          set:
+            content-type: application/json
+  ```
+- **`AnalysisNodeApplicationConfig` setting** (default `{}`): overrides of the analysis-node configuration (`/home/carl/data_aip_node_v3/application.yml`). `application.yml` and `application-default.yml` are regenerated at each container start, so changes made in the pod were lost. Properties set here use the same tree as `application.yml` (e.g. `chunked.upload.stale-activity-timeout-seconds`). They are passed to the node through `SPRING_APPLICATION_JSON` and take precedence over both files and over the configuration served by console-control-panel. Changing a value restarts the analysis nodes on the next `helm upgrade`.
+  ⚠️ **Restriction**: properties already set by the chart through the analysis-node environment cannot be overridden here, as `SPRING_APPLICATION_JSON` would silently take precedence over them. `helm install` / `helm upgrade` fails if one of them is set, whatever the key spelling (nested, dotted, camelCase, kebab-case or snake_case):
+  - `jobs.threadPoolSize`: use `MaxParallelAnalysisPerNode` instead (also used by the analysis-node autoscaler to compute the capacity of a node).
+  - `backup.aipcore.upgrade.enabled`: use `ConsoleEnableBackup` instead.
+  - `spring.datasource.hikari.maximum-pool-size`, `spring.datasource.hikari.minimum-idle`: set by the chart, cannot be changed.
+  - `database.server.maximumPoolSize`, `database.server.minimumIdle`: derived from the Hikari settings above, cannot be changed.
+
+  Other properties of the same sections are allowed.
+  A property must also not be set both here and as an environment variable in the `ANALYSISNODE` section (e.g. `measure.task.timeout` and `MEASURE_TASK_TIMEOUT`): the value set here would silently win over the variable. `helm install` / `helm upgrade` fails in that case. Variable names are matched the way Spring binds them (lowercase, `_` → `.`, dashes ignored), and a variable setting an element or sub-property of a configured property (e.g. `FOO_BAR_0_` vs `foo.bar`) is also rejected.
+  Example, to set `application.maintenance.cron` (Spring cron expression: second, minute, hour, day of month, month, day of week; here every Wednesday at 23:00):
+  ```yaml
+  AnalysisNodeApplicationConfig:
+    application:
+      maintenance:
+        cron: "0 0 23 * * WED"
+  ```
+- **MCP Gatekeeper (`McpServerGatekeeper.enable`, default `false`)**: optional deployment of the CAST Gatekeeper MCP Server (`castimaging/gatekeeper-mcp-server`, `McpServerGatekeeperImage`), which exposes the CAST Dashboard compliance data (ISO-5055 compliance, violations, technical debt, quality trends) to AI agents through MCP.
+- **AKS: static NFS PersistentVolume on an existing share (no service endpoint)**: the explicit PV option (`AnalysisNodeFS.AKSsharedDatadirPV.create: true`), previously SMB-only, now also supports `AnalysisNodeFS.AKSprotocol: nfs`. In that case the chart does not use dynamic provisioning: it creates a static `file.csi.azure.com` PersistentVolume `pv-shared-datadir` on an existing Azure Files NFS share, and `pvc-shared-datadir` is pre-bound to it (`volumeName: pv-shared-datadir`, `storageClassName: ""`). The `FileClassName` StorageClass is not created in this mode. Since nothing is provisioned, the Azure Files CSI driver never modifies the storage account network rules: no `Microsoft.Storage` service endpoint is added to the AKS node subnet and no private endpoint is created or managed; the share is reached through the existing private endpoint and private DNS. Settings:
+  - `AnalysisNodeFS.AKSresourceGroup` (resource group of the storage account), `AnalysisNodeFS.AKSstorageAccount` (required) and `AnalysisNodeFS.AKSsharedDatadirPV.shareName` (required); `secretName` is not used (NFS needs no account key). `helm install` / `helm upgrade` fails if a required value is missing.
+  - `AnalysisNodeFS.AKSsharedDatadirPV.server` (new, optional): Azure Files server FQDN. When empty, the CSI driver uses `<account>.file.<storage suffix of the cluster cloud>`, which is already correct on sovereign-cloud AKS clusters. When set, prefer the standard FQDN (e.g. `<account>.file.core.usgovcloudapi.net`), which the `privatelink.file.core.*` private DNS zone resolves to the private endpoint IP, over the `privatelink` name: with encryption in transit, the TLS certificate is checked against this name.
+  - `AnalysisNodeFS.AKSnfsEncryptInTransit` (default `true`): same behavior as with dynamic NFS provisioning, passed as `encryptInTransit` volume attribute.
+
+  The PV uses `persistentVolumeReclaimPolicy: Retain`: uninstalling or deleting the PV never deletes the share or its data. Prerequisites: Premium FileStorage account with an NFS 4.1 share (Root Squash: `No Root Squash`, the default), private endpoint + private DNS zone resolvable from the AKS nodes, TCP 2049 (and, with encryption in transit, the AZNFS TLS port) allowed from the node subnet to the private endpoint.
+  The SMB explicit PV option (`AKSprotocol: smb` + `AKSsharedDatadirPV.create: true`) is unchanged.
+  ⚠️ **Migration note**: switching an existing deployment from dynamic NFS provisioning to the static PV mode requires deleting `pvc-shared-datadir` so that it can be recreated pre-bound to `pv-shared-datadir`. Copy the content of the shared volume first if it holds data you need to keep.
+- **Custom Dashboards configuration files (`DashboardsCustomConfig.enable`, default `false`)**: the Dashboards tile configuration files (Management, Engineering and Security Dashboards) can be customized in `files/dashboards-config/` and are mounted in `console-dashboards` when enabled. See [files/dashboards-config/README.md](files/dashboards-config/README.md).
+- **`RestrictedSecurityModeReadOnly` setting** (default `true`, only used when `RestrictedSecurityMode: true`): set it to `false` to run the containers with a writable root filesystem, without the `emptyDir` volumes and init containers otherwise used for writable folders. Use it when the namespace ephemeral-storage quota is too low.
+- **`SharedVolumeSELinuxLevel` setting** (default empty): SELinux level applied to the pods sharing `pvc-shared-datadir` (analysis-node, console-service, console-control-panel), e.g. `"s0:c123,c456"`. Only needed on SELinux-enforcing nodes where these pods would otherwise be denied access to the shared volume.
+- **`NodeAffinity.EnforceNeo4jIsolation` setting** (default `false`, only used when `EnforceNodeAffinity: true`): `viewer-neo4j` runs alone on its own node. Requires one additional node (5 nodes minimum).
+- **`AnalysisNodeTerminationGracePeriodSeconds` setting** (default `60`): termination grace period of the analysis-node pods.
+- **`Neo4jTerminationGracePeriodSeconds` setting** (default `300`, previously the Kubernetes default of 30 seconds): time given to `viewer-neo4j` to checkpoint its stores when it stops (scale down, upgrade, in-cluster backup). A large store can take minutes; a Neo4j killed before the end recovers from its transaction logs at the next start, which takes longer.
+- **In-cluster backup / restore scripts replace `ImagingBackup` / `ImagingRestore`** (folder [`in-cluster-backup`](in-cluster-backup/README.md): `InClusterBackup`, `InClusterRestore`, `InClusterBackupReport`, `InClusterBackupCleanup`, each in `.sh` and `.bat`): cold backup of an instance before an upgrade, and rollback if the upgrade fails. `ImagingBackup`, `ImagingRestore` (`.sh`, `.bat`) and `ImagingBackupRestore.md` are removed: a backup taken with `ImagingBackup` cannot be restored with this chart version, keep the 3.6.9 chart package to restore it. Main advantages:
+  - **The data stays in the cluster**: one Job per component (postgres, Neo4j, shared directory, optionally the CAST directories) writes directly to a dedicated backup volume, in parallel. Nothing goes through the client machine, so large instances are backed up and restored much faster.
+  - **Complete and verified**: every postgres and Neo4j database is backed up (roles and the Neo4j `system` database included), whatever their names. Every file has a SHA-256 checksum, checked after the backup and during the restore. The restore refuses to run when the images of the instance differ from the ones of the backup.
+  - **Robust**: a run interrupted on the client side is finished with `--resume`, the Jobs keep running in the cluster meanwhile. A lost connection to the cluster is retried until it comes back. A complete backup is only replaced with `--overwrite`.
+  - **Easy to run**: only `kubectl` is needed, with bash or Windows PowerShell 5.1. Works on Kubernetes and OpenShift, with admin rights on the instance namespace only. `InClusterBackupReport` describes and checks the backup; `InClusterBackupCleanup` removes it once the upgrade is validated.
+
+  Instances managed by ArgoCD: disable the automated sync of the Application before running the scripts. See [in-cluster-backup/README.md](in-cluster-backup/README.md) for the usage, the options and the limitations.
+
+#### Configuration Changes
+- ExtendProxy image updated to `2.4.1`.
+- Gatekeeper MCP Server image (`McpServerGatekeeperImage`) updated to `3.0.4`. The deployment passes `HOST_AUTH_SERVICE` and `PORT_AUTH_SERVICE` (`console-authentication-service`, `8092`), used by the Gatekeeper MCP Server from version 3.0.4.
+- Default resources increased: `ConsoleServiceResources` (requests `0.5` CPU / `2G`, memory limit `4G`) and `ControlPanelResources` (memory limit `6G`).
+- `HOST_AUTH_SERVICE` / `PORT_AUTH_SERVICE` environment variables removed from the analysis-node (no longer used).
+- `Util-ScaleUpAll` scripts no longer wait between each component.
+- GKE: the disk StorageClass created by the chart (`DiskClassName`, default `castimaging-ds`) now uses `type: pd-ssd` instead of `pd-standard`, for better database and analysis performance. This only applies to new installations.
+  **Upgrading an existing GKE deployment:** the parameters of a StorageClass cannot be modified, so `helm upgrade` fails with `StorageClass.storage.k8s.io "castimaging-ds" is invalid: parameters: Forbidden: updates to parameters are forbidden`. Set `CreateStorageClass: false` in `values.yaml` (or add `--set CreateStorageClass=false` to the `helm upgrade` command) before running `helm-upgrade.bat|sh`. The existing StorageClasses are kept (`helm.sh/resource-policy: keep`), and the existing volumes stay on `pd-standard`.
+
+#### Fixes
+- `custom-postgres-init-job` with `RestrictedSecurityMode: true`: `/tmp` is now an `emptyDir` volume, as bash writes the here-document of the init script in a temp file (read-only root filesystem).
+- Helm now fails with an explicit message when `CustomPostgres.enable` is `true` and `CustomPostgres.adminlogin` is empty.
+- `UseInternalLoadBalancer` is now also honored with `UseApplicationGateway: true` (and `CreateLoadBalancer: false`): the `console-gateway-service` and `extendproxy` LoadBalancer Services get the internal LB annotation, so CAST Imaging is only reachable through the Azure Application Gateway instead of also being exposed on a public IP. The Application Gateway must be able to reach the AKS subnet (same VNet or peered VNet); when switching an existing deployment from public to internal, the Service IP changes and the Application Gateway backend pool must be updated.
+- Ingress with ExtendProxy: when `ExtendProxy.exthostname` has the same hostname as `FrontEndHost`, the ExtendProxy Ingress reuses `tls-secret-cast` (no `tls-secret-cast-extend` secret needed, and no second cert-manager certificate requested for the same host).
+- Storage: only one StorageClass is created when `FileClassName` and `DiskClassName` have the same value (previously, a duplicate resource made the install fail).
+
 ### 3.6.9 (vs 3.6.8)
 
 #### New Features
@@ -19,7 +109,7 @@ https://doc.castsoftware.com/imaging/install/update/kubernetes/
   Azure prerequisites for NFS: a Premium **FileStorage** storage account (created automatically by the Azure Files CSI driver unless `AKSstorageAccount` is set), reachable from the AKS VNet on TCP 2049. Do not mix encrypted and plain-text NFS volumes in the same storage account (the CSI driver reuses existing accounts with the same SKU/protocol): plain-text NFS mounts stop working (`stale file handle`) as soon as "Secure transfer required" is enabled, and AZNFS refuses a TLS mount on a node that already has a plain-text mount to the same storage endpoint. The explicit PV option (`AnalysisNodeFS.AKSsharedDatadirPV.create: true`) remains SMB-only.
   ⚠️ **Migration note**: choose the protocol at initial installation. **Never switch an existing deployment from `smb` to `nfs` once the Imaging instance has been used to run analyses**: StorageClass parameters are immutable, so the change requires deleting the `FileClassName` StorageClass (default `castimaging-fs`) and the `pvc-shared-datadir` volume, which results in **permanent data loss** (delivered source code, deployment folders and shared data used by the analysis nodes, `console-service` and `console-control-panel`).
 - **`ServiceAccountName` option** (empty by default): name of an existing ServiceAccount to run all Imaging pods and Jobs with. For example, it can carry its own `imagePullSecrets`.
-- **cert-manager for the NGINX Ingress (`CertManager`)** (only used when `CreateIngress: true`, `CertManager.enable: false` by default): when enabled, cert-manager annotations (`cert-manager.io/issuer` or `cert-manager.io/cluster-issuer`, `common-name`, `private-key-size`) are added to the Ingress(es), so that cert-manager requests and renews the TLS certificate(s) (`tls-secret-cast`, and `tls-secret-cast-extend` when ExtendProxy is enabled). Settings: `CertManager.issuer` (default `vault-issuer`), `CertManager.issuerKind` (`Issuer` or `ClusterIssuer`) and `CertManager.privateKeySize` (default `"4096"`). cert-manager and the referenced Issuer/ClusterIssuer must already be installed on the cluster.
+- **cert-manager for the NGINX Ingress (`CertManager`)** (only used when `CreateIngress: true`, `CertManager.enable: false` by default): when enabled, cert-manager annotations (`cert-manager.io/issuer` or `cert-manager.io/cluster-issuer`, `common-name`, `private-key-size`) are added to the Ingress(es), so that cert-manager requests and renews the TLS certificate(s) (`tls-secret-cast`, and `tls-secret-cast-extend` when ExtendProxy is enabled with a hostname different from `FrontEndHost`; with the same hostname, the ExtendProxy Ingress reuses `tls-secret-cast`). Settings: `CertManager.issuer` (default `vault-issuer`), `CertManager.issuerKind` (`Issuer` or `ClusterIssuer`) and `CertManager.privateKeySize` (default `"4096"`). cert-manager and the referenced Issuer/ClusterIssuer must already be installed on the cluster.
 
 #### Configuration Changes
 - **New default `GATEWAYSERVICE.SPRING_CLOUD_GATEWAY_SERVER_WEBFLUX_TRUSTEDPROXIES: ".*"`**: console-gateway-service 3.6.9 is built on Spring Cloud Gateway 5, which no longer forwards `X-Forwarded-*` headers to the backend services unless `trusted-proxies` is set. Without it, console-authentication-service never learns that the original request was `https://` and builds an `http://` OAuth2 login callback URL, so the browser is sent back to `http://` after login. The value is a regex matched against the IP of the client calling console-gateway-service, and can be restricted to your ingress / Istio gateway pod network (e.g. `"10\..*"`).

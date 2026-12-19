@@ -58,13 +58,18 @@ spec:
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.nodeSelectorAppcastimaging | nindent 12 }}
         podAffinity:
+  {{- if not .Values.NodeAffinity.EnforceNeo4jIsolation }}
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.labelSelectorServiceNeo4j | nindent 12 }}
+  {{- end }}
           preferredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.podAffinityGroupViewer | nindent 12 }}
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             {{- toYaml .Values.labelSelectorGroupConsole | nindent 12 }}
+  {{- if .Values.NodeAffinity.EnforceNeo4jIsolation }}
+            {{- toYaml .Values.labelSelectorServiceNeo4j | nindent 12 }}
+  {{- end }}
 {{- end }}
 {{- if .Values.EnforceBalancedAffinity }}
       affinity:
@@ -86,7 +91,7 @@ spec:
           type: RuntimeDefault
 {{- end }}
       initContainers:
-{{- if .Values.RestrictedSecurityMode }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
         - name: init-folders
           image: "{{.Values.ViewerApiImage.name}}:{{.Values.ViewerApiImage.tag}}"
           imagePullPolicy: "{{.Values.ViewerApiImage.pullPolicy}}"
@@ -100,7 +105,7 @@ spec:
             - name: config-dir
               mountPath: /config-volume 
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
@@ -129,7 +134,7 @@ spec:
             echo "viewer-neo4j is up!"
 {{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
@@ -207,7 +212,7 @@ spec:
             successThreshold: 1
 {{- if .Values.RestrictedSecurityMode }}
           securityContext:
-            readOnlyRootFilesystem: true
+            readOnlyRootFilesystem: {{ include "imaging.readOnlyRootFS" $ }}
             runAsUser: 1000
             runAsGroup: 1000
             allowPrivilegeEscalation: false
@@ -218,7 +223,7 @@ spec:
           resources:
             {{- toYaml .Values.ViewerApiResources | nindent 12 }}
           volumeMounts:
-{{- if .Values.RestrictedSecurityMode }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
             - name: config-dir
               mountPath: /opt/imaging/imaging-api/config
             - name: tmp
@@ -230,7 +235,7 @@ spec:
               mountPath: /opt/imaging/imaging-api/logs
               readOnly: false          
       volumes:
-{{- if .Values.RestrictedSecurityMode }}
+{{- if eq (include "imaging.readOnlyRootFS" $) "true" }}
         - name: config-dir
           emptyDir: {}
         - name: tmp

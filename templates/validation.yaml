@@ -28,3 +28,69 @@
 {{- if and .Values.CastStorageService.enable .Values.CustomPostgres.enable }}
   {{- fail "ERROR: CastStorageService.enable and CustomPostgres.enable cannot both be set to true." }}
 {{- end }}
+
+{{/* AKS static NFS PV (AKSprotocol=nfs + AKSsharedDatadirPV.create) requires an existing storage account and share */}}
+{{- if and (eq .Values.K8SProvider "AKS") (eq (.Values.AnalysisNodeFS.AKSprotocol | default "smb") "nfs") .Values.AnalysisNodeFS.AKSsharedDatadirPV.create }}
+  {{- if not (and .Values.AnalysisNodeFS.AKSstorageAccount .Values.AnalysisNodeFS.AKSsharedDatadirPV.shareName) }}
+    {{- fail "ERROR: AnalysisNodeFS.AKSstorageAccount and AnalysisNodeFS.AKSsharedDatadirPV.shareName are required when AKSprotocol is nfs and AKSsharedDatadirPV.create is true." }}
+  {{- end }}
+{{- end }}
+
+{{/* CustomPostgres.adminlogin is required by the custom-postgres-init-job */}}
+{{- if and .Values.CustomPostgres.enable (not .Values.CustomPostgres.adminlogin) }}
+  {{- fail "ERROR: CustomPostgres.adminlogin must be set when CustomPostgres.enable is true." }}
+{{- end }}
+
+{{/* DB_USER, DB_DATABASE, KEYCLOAK_DB, KEYCLOAK_SCHEMA (and CustomPostgres.admindb): valid lowercase PostgreSQL identifiers */}}
+{{- $dbNames := dict "DB_USER" .Values.DB_USER "DB_DATABASE" .Values.DB_DATABASE "KEYCLOAK_DB" .Values.KEYCLOAK_DB "KEYCLOAK_SCHEMA" .Values.KEYCLOAK_SCHEMA }}
+{{- if .Values.CustomPostgres.enable }}{{ $_ := set $dbNames "CustomPostgres.admindb" (.Values.CustomPostgres.admindb | default "postgres") }}{{ end }}
+{{- range $k, $v := $dbNames }}
+  {{- if not (and (kindIs "string" $v) (regexMatch "^[a-z_][a-z0-9_]{0,62}$" $v)) }}
+    {{- fail (printf "ERROR: %s %q is not a valid name: lowercase letters, digits and \"_\" only, starting with a letter or \"_\", 63 characters max." $k (toString $v)) }}
+  {{- end }}
+{{- end }}
+
+{{/* AnalysisNodeApplicationConfig must not override properties already set by the chart through
+     the analysis-node environment: SPRING_APPLICATION_JSON would silently win over them.
+     Keys are compared the way Spring binds them: case-insensitive, ignoring "-" and "_",
+     nested or dotted (e.g. jobs.threadPoolSize, jobs.thread-pool-size, "jobs.threadPoolSize"). */}}
+{{- with .Values.AnalysisNodeApplicationConfig }}
+{{- $reserved := dict
+    "jobs.threadpoolsize" "use MaxParallelAnalysisPerNode instead (also used by the analysis-node autoscaler)"
+    "backup.aipcore.upgrade.enabled" "use ConsoleEnableBackup instead"
+    "spring.datasource.hikari.maximumpoolsize" "set by the chart (SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE), it cannot be changed"
+    "spring.datasource.hikari.minimumidle" "set by the chart (SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE), it cannot be changed"
+    "database.server.maximumpoolsize" "derived from SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE set by the chart, it cannot be changed"
+    "database.server.minimumidle" "derived from SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE set by the chart, it cannot be changed" }}
+{{- range splitList "\n" (include "imaging.flattenKeys" (list "" .)) }}
+{{- $canonical := . | lower | replace "-" "" | replace "_" "" }}
+{{- if hasKey $reserved $canonical }}
+  {{- fail (printf "ERROR: AnalysisNodeApplicationConfig cannot set %q: %s." . (get $reserved $canonical)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* A property must not be set both in ANALYSISNODE (as an environment variable) and in
+     AnalysisNodeApplicationConfig: SPRING_APPLICATION_JSON would silently win over the variable.
+     Variable names are converted the way Spring binds them (lowercase, "_" -> "."), dashes are
+     ignored on both sides (MEASURE_TASK_TIMEOUT = measure.task.timeout, CHUNKED_UPLOAD_STALEACTIVITYTIMEOUTSECONDS
+     = chunked.upload.stale-activity-timeout-seconds). A variable that sets an element or a sub-property of a
+     configured property (FOO_BAR_0_ vs foo.bar) is also rejected. */}}
+{{- if and .Values.AnalysisNodeApplicationConfig .Values.ANALYSISNODE }}
+{{- $envProps := dict }}
+{{- range $name, $value := .Values.ANALYSISNODE }}
+{{- $prop := printf "%v" $name | lower | replace "-" "" | replace "_" "." | trimSuffix "." }}
+{{- $envProps = set $envProps $prop (printf "%v" $name) }}
+{{- end }}
+{{- range splitList "\n" (include "imaging.flattenKeys" (list "" .Values.AnalysisNodeApplicationConfig)) }}
+{{- if . }}
+{{- $prop := . | lower | replace "-" "" | replace "_" "" }}
+{{- $key := . }}
+{{- range $envProp, $envName := $envProps }}
+{{- if or (eq $prop $envProp) (hasPrefix (printf "%s." $prop) $envProp) (hasPrefix (printf "%s." $envProp) $prop) }}
+  {{- fail (printf "ERROR: %q is set both in AnalysisNodeApplicationConfig and in ANALYSISNODE (%s): keep only one (AnalysisNodeApplicationConfig would take precedence)." $key $envName) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
