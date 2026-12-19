@@ -83,7 +83,7 @@ https://doc.castsoftware.com/imaging/install/update/kubernetes/
   Instances managed by ArgoCD: disable the automated sync of the Application before running the scripts. See [in-cluster-backup/README.md](in-cluster-backup/README.md) for the usage, the options and the limitations.
 
 #### Configuration Changes
-- ExtendProxy image updated to `2.4.1`.
+- ExtendProxy image updated to `2.4.2`.
 - Gatekeeper MCP Server image (`McpServerGatekeeperImage`) updated to `3.0.4`. The deployment passes `HOST_AUTH_SERVICE` and `PORT_AUTH_SERVICE` (`console-authentication-service`, `8092`), used by the Gatekeeper MCP Server from version 3.0.4.
 - Default resources increased: `ConsoleServiceResources` (requests `0.5` CPU / `2G`, memory limit `4G`) and `ControlPanelResources` (memory limit `6G`).
 - `HOST_AUTH_SERVICE` / `PORT_AUTH_SERVICE` environment variables removed from the analysis-node (no longer used).
