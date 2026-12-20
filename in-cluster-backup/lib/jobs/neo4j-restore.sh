@@ -37,6 +37,30 @@ for db in $DBS; do
     log "  $db done in $(( $(date +%s) - START ))s"
 done
 
+# The restored system database allocates every database to the server id of the
+# backed-up instance: an instance created from scratch has another one, and its
+# databases would stay unavailable ("Server is unavailable"). Put the backup's back.
+if [ -f "$BACKUP_DATA/server_id" ]; then
+    EXPECTED=$(expected_sum server_id)
+    if [ -n "$EXPECTED" ] && [ "$(sha256sum < "$BACKUP_DATA/server_id" | cut -d' ' -f1)" != "$EXPECTED" ]; then
+        fail "checksum of server_id differs from the one recorded at backup time: the backup is corrupted"
+    fi
+    BACKUP_SID=$(server_id_uuid "$BACKUP_DATA/server_id")
+    CURRENT_SID=$( [ -f "$NEO4J_DATA/server_id" ] && server_id_uuid "$NEO4J_DATA/server_id" || echo none)
+    if [ "$BACKUP_SID" = "$CURRENT_SID" ]; then
+        log "Server id $CURRENT_SID unchanged (same instance as the backup)"
+    else
+        [ -f "$NEO4J_DATA/server_id" ] && cat "$NEO4J_DATA/server_id" > "$NEO4J_DATA/server_id.before-restore"
+        # cat: keeps the owner and mode of the existing file
+        cat "$BACKUP_DATA/server_id" > "$NEO4J_DATA/server_id"
+        log "Server id set to $BACKUP_SID, the one of the backed-up instance (was $CURRENT_SID, kept in server_id.before-restore)"
+    fi
+else
+    log "WARNING: no server_id in the backup (made by an older version of the scripts): if this instance is not"
+    log "  the backed-up one (created from scratch), its databases will stay unavailable after the restore."
+    log "  Fix: see 'Restore on an instance created from scratch' in in-cluster-backup/README.md"
+fi
+
 # Databases created after the backup are no longer known to the restored system
 # database: remove their files so that they do not take space for nothing
 for db in $(list_store_databases); do

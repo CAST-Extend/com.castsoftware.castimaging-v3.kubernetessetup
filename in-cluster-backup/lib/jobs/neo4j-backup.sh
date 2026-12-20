@@ -39,6 +39,20 @@ for db in $DBS; do
     log "  $db done in $(( $(date +%s) - START ))s, $(du -sh "$BACKUP_DATA/$db.dump" | cut -f1)"
 done
 
+# Server id of the instance: the system database allocates every database to it, so
+# the restore must put it back on an instance created from scratch (new server id),
+# otherwise the restored databases stay allocated to an unknown server and unavailable
+SERVER_ID=
+if [ -f "$NEO4J_DATA/server_id" ]; then
+    cat "$NEO4J_DATA/server_id" > "$BACKUP_DATA/server_id"
+    sum_small_file server_id
+    SERVER_ID=$(server_id_uuid "$BACKUP_DATA/server_id")
+    log "Server id: $SERVER_ID"
+else
+    log "WARNING: $NEO4J_DATA/server_id not found: server id not saved"
+fi
+
 MANIFEST_EXTRA="neo4j_version=$NEO4J_VERSION
+neo4j_server_id=$SERVER_ID
 databases=$(echo $DBS)"
 finish_backup

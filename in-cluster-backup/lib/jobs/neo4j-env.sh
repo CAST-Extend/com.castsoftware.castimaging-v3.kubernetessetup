@@ -38,6 +38,11 @@ setup_neo4j_conf() {
     log "neo4j-admin $NEO4J_VERSION, store: $NEO4J_DATA"
 }
 
+# server_id_uuid <file>: UUID stored in a Neo4j server_id file (1 version byte + 16 bytes)
+server_id_uuid() {
+    od -An -tx1 -j1 "$1" | tr -d ' \n' | sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12}).*/\1-\2-\3-\4-\5/'
+}
+
 # Databases present in the store (one directory per database)
 list_store_databases() {
     find "$NEO4J_DATA/databases" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort

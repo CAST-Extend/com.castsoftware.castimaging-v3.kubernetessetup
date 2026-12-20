@@ -49,7 +49,7 @@ The databases are **dumped** by default (logical backup: `pg_dump`, `neo4j-admin
 ### Content of a backup volume
 
 ```
-/data/          backup files: globals.sql + db-<database>/ (postgres) | <database>.dump (Neo4j) | dirs.tar + files-NN.tar + excludes.txt (volumes, and databases with --physical)
+/data/          backup files: globals.sql + db-<database>/ (postgres) | <database>.dump + server_id (Neo4j) | dirs.tar + files-NN.tar + excludes.txt (volumes, and databases with --physical)
 /FILES          size and path of every file of data/ (cheap completeness check)
 /SHA256SUMS     checksum of every file of data/
 /MANIFEST       backup id, date, image, size, versions, databases
@@ -200,7 +200,7 @@ What the restore does:
 3. **Restore**, one Job per component, in parallel:
    - **shared, castdir, and the databases of a `--physical` backup**: the content of the volume is deleted, except `lost+found` and the paths excluded at backup time, which are left as they are (the files are deleted by 16 parallel `rm`). Then the archives are extracted in parallel, their checksums being verified in the same pass, and the directories get back their modes and times. Backups made with an earlier version of the scripts (single `files.tar`) are restored too. For postgres, the whole data directory is replaced: databases created after the backup disappear.
    - **postgres** (logical backup): roles from `globals.sql` (existing roles are kept and their attributes and passwords reset to the backup values). Then each database is dropped and re-created from its archive (`pg_restore --clean --create -j N`), and statistics are updated (`vacuumdb --analyze-only`).
-   - **neo4j** (logical backup): `neo4j-admin database load --from-stdin --overwrite-destination` for every database, `system` included, the checksum of the dump being verified in the same pass. The stores of databases that did not exist at backup time are deleted.
+   - **neo4j** (logical backup): `neo4j-admin database load --from-stdin --overwrite-destination` for every database, `system` included, the checksum of the dump being verified in the same pass. The stores of databases that did not exist at backup time are deleted. The Neo4j server id of the backed-up instance is put back when it differs (instance created from scratch): see [Restore on an instance created from scratch](#restore-on-an-instance-created-from-scratch).
 4. Restarts the instance with its replicas. **If a restore Job fails, the instance is left stopped**. Check the Job log, fix the cause, and run the restore again, or restart the instance as is with `--scale-up`.
 
 ### Options
@@ -212,6 +212,32 @@ What the restore does:
 | `--verify-only` | Runs the verification only, with the checksums of every file, while the instance keeps running. |
 | `--force` | Restores even if the images differ from the backup. |
 | `--pg-jobs N`, `--init-util-image`, `--pg-image`, `--job-timeout`, `--log-dir`, `--context`, `--argocd-sync-disabled`, `--yes`, `--resume`, `--scale-up` | As for the backup. |
+
+### Restore on an instance created from scratch
+
+The Neo4j `system` database allocates every database to the **server id** of the instance (file `server_id` of the Neo4j store, created at its first start). An instance installed again from scratch gets a new one: after the load of the backed-up `system` database, the databases would stay allocated to the old server, unknown, and the viewer shows *Failed to load application data* (`SHOW DATABASES` gives `unknown` / `Server is unavailable`, and `SHOW SERVERS` lists the old server as `Unavailable` and the new one as `Free`).
+
+The backup therefore saves `server_id` with the dumps (`neo4j_server_id` in the manifest), and the restore puts it back when it differs from the one of the instance (the previous one is kept in `server_id.before-restore`). With a `--physical` backup, the file is part of the copied volume.
+
+A backup made by an earlier version of the scripts has no `server_id` (the restore log gives a warning). After restoring it on another instance, give the instance the old server id by hand, then restart Neo4j:
+
+```bash
+NS=castimaging-v3
+# 1. Old server id: the server "Enabled" / "Unavailable"
+kubectl exec -n $NS viewer-neo4j-core-0 -c viewer-neo4j -- bash -c \
+  'cypher-shell -u neo4j -p "${NEO4J_AUTH#*/}" -d system "SHOW SERVERS YIELD serverId, state, health"'
+OLD=dcb5ca6f-49cb-4cf3-a7ec-9ad4c3f247c8      # example
+# 2. Write it in server_id (1 version byte 0x01 + the 16 bytes of the UUID), previous file kept in server_id.bak
+kubectl exec -n $NS viewer-neo4j-core-0 -c viewer-neo4j -- bash -c \
+  'cd /var/lib/neo4j/config/neo4j5_data && cp -p server_id server_id.bak &&
+   printf "\\x01$(echo "$1" | tr -d - | sed "s/../\\\\x&/g")" > server_id && od -An -tx1 server_id' _ "$OLD"
+# 3. Restart Neo4j; once started, the databases are online, hosted by the old server id
+kubectl delete pod -n $NS viewer-neo4j-core-0
+kubectl exec -n $NS viewer-neo4j-core-0 -c viewer-neo4j -- bash -c \
+  'cypher-shell -u neo4j -p "${NEO4J_AUTH#*/}" -d system "SHOW DATABASES YIELD name, currentStatus"'
+```
+
+From Windows `cmd`, run these commands from Git Bash.
 
 ---
 
